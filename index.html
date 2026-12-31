@@ -198,6 +198,9 @@ input[type="date"].inp::-webkit-date-and-time-value{text-align:left}
 .dotc{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:6px;flex:none;vertical-align:middle}
 .dleg .dotc{margin-right:0}
 .bar{grid-template-columns:6.5em 1fr auto}
+.barbtn{width:100%;background:none;border:none;border-radius:8px;padding:8px 4px;text-align:left;grid-template-columns:6.5em 1fr auto 12px}
+.barbtn:active{background:var(--surface-2)}
+.barbtn .chev{color:var(--muted);font-size:18px;line-height:1}
 .cattiles{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:8px}
 .cattiles button{border:1.5px solid var(--line);background:var(--surface);border-radius:14px;padding:10px 2px 8px;display:flex;flex-direction:column;align-items:center;gap:4px;font-size:12.5px;color:var(--muted);min-width:0}
 .cattiles button span:last-child{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -448,7 +451,7 @@ function render(){
   const D=derive();
   if(S.tab==='records'&&S.recMode==='list'&&$('q')){$('recBody').innerHTML=recordsBody(D);syncFilters();}
   else view.innerHTML=(S.readOnly?`<div class="notice" style="margin-bottom:12px">這本帳已有兩位成員，你目前只能檢視。</div>`:'')+({home:homeView,records:recTab,settle:settleView,settings:settingsView}[S.tab])(D);
-  if(S.sheet&&['entry','settlement'].includes(S.sheet.kind))renderSheet(D);
+  if(S.sheet&&['entry','settlement','statcat'].includes(S.sheet.kind))renderSheet(D);
 }
 
 function rowHTML(e,D){
@@ -592,7 +595,7 @@ function statsView(){
   <section class="card"><h3>${label(S.statKey)}家庭支出</h3><div class="owe-main"><span class="num" style="font-size:28px">${money(total)}</span></div>
    <div class="hint">含公費支出與代墊家庭支出，已扣除更正。</div>
    ${cats.length?donut(cats,total):''}
-   <div style="margin-top:10px">${cats.length?cats.map(([c,v],i)=>`<div class="bar"><span class="lab"><i class="dotc" style="background:${PIE[i%PIE.length]}"></i>${catIcon(c)} ${esc(c)}</span><span class="track"><span class="fill" style="display:block;width:${Math.max(0,v)/max*100}%;background:${PIE[i%PIE.length]}"></span></span><span class="num">${pct(v,total)}・${fmt(v)}</span></div>`).join(''):'<div class="hint">這段期間沒有支出。</div>'}</div></section>
+   <div style="margin-top:10px">${cats.length?cats.map(([c,v],i)=>`<button type="button" class="bar barbtn" data-act="statCat" data-id="${esc(c)}"><span class="lab"><i class="dotc" style="background:${PIE[i%PIE.length]}"></i>${catIcon(c)} ${esc(c)}</span><span class="track"><span class="fill" style="display:block;width:${Math.max(0,v)/max*100}%;background:${PIE[i%PIE.length]}"></span></span><span class="num">${pct(v,total)}・${fmt(v)}</span><span class="chev">›</span></button>`).join(''):'<div class="hint">這段期間沒有支出。</div>'}</div></section>
   ${monthly}
   <section class="card"><h3>公費進帳</h3><div class="kv"><span class="k">夫妻補入</span><span class="v num">${fmt(contrib)}</span></div><div class="kv"><span class="k">外部收入（補助、津貼）</span><span class="v num">${fmt(income)}</span></div></section></div>`;
 }
@@ -625,7 +628,7 @@ function settingsView(){
 
 /* ============ 底部面板 ============ */
 function openSheet(s){S.sheet=s;$('sheetWrap').hidden=false;renderSheet(derive());}
-function closeSheet(){S.sheet=null;S.form=null;$('sheetWrap').hidden=true;$('sheet').innerHTML=''}
+function closeSheet(){const back=S.sheet&&S.sheet.back;if(back){S.sheet=back;renderSheet(derive());return}S.sheet=null;S.form=null;$('sheetWrap').hidden=true;$('sheet').innerHTML=''}
 const head=t=>`<div class="grab"></div><div class="sh-head"><h2>${t}</h2><button class="x" data-act="close" aria-label="關閉">×</button></div>`;
 function renderSheet(D){
   const s=S.sheet,el=$('sheet');if(!s)return;
@@ -639,6 +642,7 @@ function renderSheet(D){
   else if(s.kind==='keeper')el.innerHTML=keeperSheet();
   else if(s.kind==='cat')el.innerHTML=catSheet(s.id);
   else if(s.kind==='rec')el.innerHTML=recSheet(s.id);
+  else if(s.kind==='statcat')el.innerHTML=statCatSheet(D,s.id);
 }
 
 /* ---- 記一筆 / 更正 ---- */
@@ -881,6 +885,17 @@ function recCard(){
   ${S.readOnly?'':'<button class="btn" style="margin-top:10px" data-act="recSheet">＋ 新增固定項目</button>'}
   <p class="hint" style="margin:8px 0 0">到了設定的日期，你們任一人打開帳本就會自動記一筆。改金額只影響之後的月份；某個月沒入帳，到紀錄裡把那筆作廢即可。</p></section>`;
 }
+function statCatSheet(D,cat){
+  const key=S.statKey;const val=e=>e.type==='reversal'?-e.amount:e.amount;
+  const list=S.entries.filter(e=>['fund_expense','advance_family'].includes(bucket(e))&&e.date&&e.date.startsWith(key)&&(e.category||'未分類')===cat)
+    .sort((a,b)=>b.date.localeCompare(a.date)||b.createdAt-a.createdAt);
+  const total=list.reduce((a,e)=>a+val(e),0);
+  const label=key.length===7?`${key.slice(0,4)} 年 ${Number(key.slice(5))} 月`:`${key} 年`;
+  let out='',last='';for(const e of list){if(e.date!==last){out+=`<div class="daygrp">${fmtDate(e.date)}</div>`;last=e.date}out+=rowHTML(e,D)}
+  return head(`${catIcon(cat)} ${esc(cat)}`)+`<div class="hint">${label}・${list.length} 筆</div>
+  <div class="owe-main" style="margin:4px 0 6px"><span class="num" style="font-size:26px">${money(total)}</span></div>
+  <div class="list">${out||'<div class="empty">這段期間沒有紀錄。</div>'}</div>`;
+}
 function recSheet(id){
   const r=id?(S.recurring||[]).find(x=>x.id===id):null;const t=todayTPE();
   if(!S.sheet.f)S.sheet.f=r?{src:r.src,amount:String(r.amount),day:String(r.day),note:r.note||'',cat:r.cat||null,startYM:r.startYM}:{src:'held',amount:'',day:'5',note:'育兒津貼',cat:null,startYM:ymAdd(ymOf(t),1)};
@@ -957,7 +972,7 @@ function exportSettle(){const D=derive();const rows=[['期別','出單時間','�
 
 /* ============ 事件 ============ */
 const ACT={
-  tab:id=>{S.tab=id;closeSheet();window.scrollTo(0,0);$('view').innerHTML='';render()},
+  tab:id=>{S.tab=id;S.sheet=null;closeSheet();window.scrollTo(0,0);$('view').innerHTML='';render()},
   claim:id=>claim(id),
   add:()=>startAdd(),
   close:()=>closeSheet(),
@@ -967,7 +982,7 @@ const ACT={
   bg:id=>{S.theme.bg=id;saveTheme();render()},
   accent:id=>{S.theme.accent=id;saveTheme();render()},
   fcat:id=>{readForm();S.form.cat=id;renderSheet()},
-  entry:id=>openSheet({kind:'entry',id}),
+  entry:id=>{const prev=S.sheet&&S.sheet.kind==='statcat'?S.sheet:null;openSheet({kind:'entry',id,back:prev})},
   correct:id=>{const e=S.entries.find(x=>x.id===id);startAdd(Object.assign(typeToForm(e.type,e.payer),{amt:String(e.amount),cat:e.category,date:e.date,note:e.note||'',replaces:e.id}))},
   voidSheet:id=>openSheet({kind:'void',id}),
   doVoid:async id=>{const reason=$('v-reason').value.trim();if(!reason){toast('請填寫作廢原因');return}if(S.busy)return;S.busy=true;const b=$('v-submit');b.disabled=true;
@@ -989,6 +1004,7 @@ const ACT={
   doKeeper:async id=>{if(S.busy)return;S.busy=true;try{await put('config/book',{keeper:id,updatedAt:Date.now(),by:S.role});closeSheet();toast('保管人已改為'+ROLE[id])}catch(e){toast(errMsg(e))}finally{S.busy=false;render()}},
   catSheet:id=>openSheet({kind:'cat',id}),
   recSheet:id=>openSheet({kind:'rec',id}),
+  statCat:c=>openSheet({kind:'statcat',id:c}),
   recSrc:k=>{readRec();S.sheet.f.src=k;renderSheet()},
   recCat:c=>{readRec();S.sheet.f.cat=c;renderSheet()},
   doRec:id=>doRec(id),
@@ -1018,7 +1034,7 @@ document.addEventListener('keydown',ev=>{if(ev.key==='Escape'&&S.sheet)closeShee
 window.addEventListener('error',e=>toast('發生錯誤：'+(e.message||'未知')));
 window.addEventListener('unhandledrejection',e=>{const r=e.reason;toast('發生錯誤：'+((r&&(r.code||r.message))||'未知'))});
 /* ============ 自動更新：發現新版就換成新網址載入，避開手機暫存 ============ */
-const APP_VERSION='202612311626';
+const APP_VERSION='202612311649';
 async function checkUpdate(){try{const r=await fetch('version.json?t='+Date.now(),{cache:'no-store'});if(!r.ok)return;const j=await r.json();
   if(j.v&&j.v!==APP_VERSION&&!S.sheet){location.replace(location.pathname+'?v='+j.v)}}catch(e){}}
 document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')checkUpdate()});
