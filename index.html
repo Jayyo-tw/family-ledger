@@ -206,6 +206,10 @@ input[type="date"].inp::-webkit-date-and-time-value{text-align:left}
 .iconpick{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:6px}
 .iconpick button{font-size:24px;padding:8px 0;border:1.5px solid var(--line);background:var(--surface);border-radius:12px}
 .iconpick button[aria-pressed="true"]{border-color:var(--accent);background:var(--accent-soft)}
+.bk-due{border-color:var(--warn);background:var(--warn-soft)}
+.bk-due b{color:var(--warn);font-size:16px}
+.bk-row{display:flex;gap:10px;align-items:flex-start}.bk-ic{font-size:22px;line-height:1.2}
+.bk-ok{font-size:12.5px;color:var(--muted);text-align:center;padding:2px 0}
 @media (prefers-reduced-motion:no-preference){.sheet{animation:up .22s ease-out}@keyframes up{from{transform:translateY(30px);opacity:.6}to{transform:none;opacity:1}}}
 </style>
 </head>
@@ -406,7 +410,7 @@ function startSubs(){
   sub('confirms',d=>{S.confirms={};for(const x of d)S.confirms[x.id]=x});
   sub('ratios',d=>S.ratios=d);
   sub('categories',d=>{S.catDocs={};for(const x of d)S.catDocs[x.id]=x});
-  sub('config',d=>{S.config=(d.find(x=>x.id==='book'))||{}});
+  sub('config',d=>{S.config=(d.find(x=>x.id==='book'))||{};S.backup=(d.find(x=>x.id==='backup'))||{}});
 }
 function showBoot(h,p){$('view').innerHTML=`<div class="boot"><h1>${esc(h)}</h1><p class="hint">${esc(p)}</p></div>`;$('sync').textContent=''}
 
@@ -459,6 +463,26 @@ function rowHTML(e,D){
     <div class="amt"><div class="num ${cls}">${amt}</div><span class="chip ${st.c}">${st.t}</span></div></button>`;
 }
 
+/* ---- 每月備份提醒 ---- */
+// 每月最後一天起提醒；若一直沒備份，之後每天都繼續提醒，直到按下備份
+function tpeParts(ms){const p=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Taipei',year:'numeric',month:'2-digit',day:'2-digit'}).format(ms).split('-').map(Number);return p}
+function lastDueDate(){const[y,m,d]=tpeParts(Date.now());const last=new Date(Date.UTC(y,m,0)).getUTCDate();
+  const dd=d===last?[y,m,last]:(m===1?[y-1,12,31]:[y,m-1,new Date(Date.UTC(y,m-1,0)).getUTCDate()]);
+  return Date.UTC(dd[0],dd[1]-1,dd[2])-8*3600e3} // 台灣時間該日 00:00
+function backupDue(){const at=(S.backup&&S.backup.at)||0;return at<lastDueDate()}
+function backupCard(){
+  if(S.readOnly)return'';
+  const at=S.backup&&S.backup.at;const by=S.backup&&S.backup.by;
+  if(backupDue())return `<section class="card bk-due"><div class="bk-row"><span class="bk-ic">🔔</span><div class="main"><b>該備份了</b><div class="hint">${at?`上次備份：${fmtTime(at)}（${ROLE[by]||''}）`:'還沒有備份過'}。每月最後一天提醒一次，沒備份會一直提醒。</div></div></div>
+    <button class="btn primary block" style="margin-top:10px" data-act="doBackup">立即備份</button></section>`;
+  return `<div class="bk-ok">✅ 已備份・上次備份 ${fmtTime(at)}${by?'（'+ROLE[by]+'）':''}</div>`;
+}
+async function doBackup(){
+  if(S.busy)return;S.busy=true;
+  try{exportJson();await put('config/backup',{at:Date.now(),by:S.role,entries:S.entries.length});toast('已備份，檔案已下載');}
+  catch(e){toast('備份檔已下載，但備份時間沒存成功：'+errMsg(e))}
+  finally{S.busy=false;render()}
+}
 function homeView(D){
   const k=keeper(),f=D.fund;
   const tn=netObj(D.totalNet),on=netObj(D.outNet),un=netObj(D.unNet);
@@ -472,6 +496,7 @@ function homeView(D){
   }
   const recent=[...S.entries].sort((a,b)=>b.createdAt-a.createdAt).slice(0,6);
   return `<div class="stack">
+  ${backupCard()}
   <section class="card fund ${f<0?'neg':''}"><div class="lbl">家庭公費餘額</div><div class="big">${f<0?'−':''}${money(f)}</div><div class="sub">由${ROLE[k]}保管・${f<0?'已透支，需要補入':'含尚未報銷的代墊款'}</div></section>
   <section class="card"><h3>夫妻互欠（抵銷後）</h3>
     <div class="owe-main">${tn.amount?`<span>${ROLE[tn.from]}應轉給${ROLE[tn.to]}</span><span class="num">${money(tn.amount)}</span>`:'<span>目前兩不相欠</span>'}</div>
@@ -588,7 +613,7 @@ function settingsView(){
     <p class="hint" style="margin:4px 0 10px">保管人代墊家庭支出時，直接從公費取回，不列入夫妻轉帳。</p>${S.readOnly?'':'<button class="btn" data-act="keeperSheet">變更保管人</button>'}</section>
   <section class="card"><h3>支出分類</h3><div class="list">${cats.map(c=>`<div class="row" style="cursor:default"><div class="main"><div class="t" style="${c.archived?'opacity:.5':''}">${c.icon} ${esc(c.name)}${c.archived?'　<span class="chip rev">已停用</span>':''}</div></div>${S.readOnly?'':`<div class="btns"><button class="btn" data-act="catSheet" data-id="${c.id}">編輯</button><button class="btn" data-act="catToggle" data-id="${c.id}">${c.archived?'啟用':'停用'}</button></div>`}</div>`).join('')}</div>
     ${S.readOnly?'':'<button class="btn" style="margin-top:10px" data-act="catSheet">＋ 新增分類</button>'}<p class="hint" style="margin:8px 0 0">改名不會改動已記錄的帳目。</p></section>
-  <section class="card"><h3>資料匯出與備份</h3><div class="btns"><button class="btn" data-act="exportEntries">匯出明細（CSV）</button><button class="btn" data-act="exportSettle">匯出結算（CSV）</button><button class="btn" data-act="exportJson">完整備份（JSON）</button></div>
+  <section class="card"><h3>資料匯出與備份</h3><div class="kv" style="margin-bottom:8px"><span class="k">上次備份</span><span class="v">${S.backup&&S.backup.at?fmtTime(S.backup.at):'尚未備份'}</span></div><div class="btns"><button class="btn" data-act="exportEntries">匯出明細（CSV）</button><button class="btn" data-act="exportSettle">匯出結算（CSV）</button><button class="btn" data-act="exportJson">完整備份（JSON）</button></div>
     <p class="hint" style="margin:8px 0 0">CSV 可用 Excel 或 Google 試算表開啟；JSON 是完整備份，可匯回帳本。</p>
     ${!S.readOnly&&!S.entries.length?`<div style="margin-top:12px"><label class="btn" for="importFile" style="display:inline-block">匯入備份（JSON）</label><input type="file" id="importFile" accept=".json,application/json" hidden><p class="hint" style="margin:8px 0 0">只有帳本是空的時候才能匯入。</p></div>`:''}</section>
   <section class="card"><h3>帳號</h3><div class="kv"><span class="k">目前登入</span><span class="v">${esc(S.email||'')}</span></div><button class="btn" style="margin-top:8px" data-act="logout">登出</button></section>
@@ -892,7 +917,8 @@ const ACT={
   catToggle:async id=>{const c=catList().find(x=>x.id===id);if(S.busy)return;S.busy=true;try{await put('categories/'+id,{name:c.name,icon:c.icon,order:c.order,archived:!c.archived})}catch(e){toast(errMsg(e))}finally{S.busy=false;render()}},
   exportEntries:()=>exportEntries(),
   exportSettle:()=>exportSettle(),
-  exportJson:()=>exportJson(),
+  exportJson:()=>doBackup(),
+  doBackup:()=>doBackup(),
   login:()=>login(),
   logout:()=>logout(),
 };
@@ -909,7 +935,7 @@ document.addEventListener('keydown',ev=>{if(ev.key==='Escape'&&S.sheet)closeShee
 window.addEventListener('error',e=>toast('發生錯誤：'+(e.message||'未知')));
 window.addEventListener('unhandledrejection',e=>{const r=e.reason;toast('發生錯誤：'+((r&&(r.code||r.message))||'未知'))});
 /* ============ 自動更新：發現新版就換成新網址載入，避開手機暫存 ============ */
-const APP_VERSION='202610272055';
+const APP_VERSION='202612311528';
 async function checkUpdate(){try{const r=await fetch('version.json?t='+Date.now(),{cache:'no-store'});if(!r.ok)return;const j=await r.json();
   if(j.v&&j.v!==APP_VERSION&&!S.sheet){location.replace(location.pathname+'?v='+j.v)}}catch(e){}}
 document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')checkUpdate()});
