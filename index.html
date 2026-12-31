@@ -410,7 +410,7 @@ function startSubs(){
   sub('confirms',d=>{S.confirms={};for(const x of d)S.confirms[x.id]=x});
   sub('ratios',d=>S.ratios=d);
   sub('categories',d=>{S.catDocs={};for(const x of d)S.catDocs[x.id]=x});
-  sub('config',d=>{S.config=(d.find(x=>x.id==='book'))||{};S.backup=(d.find(x=>x.id==='backup'))||{}});
+  sub('config',d=>{S.config=(d.find(x=>x.id==='book'))||{};S.backup=(d.find(x=>x.id==='backup'))||{};S.recurring=d.filter(x=>x.kind==='recurring').sort((a,b)=>a.createdAt-b.createdAt)});
 }
 function showBoot(h,p){$('view').innerHTML=`<div class="boot"><h1>${esc(h)}</h1><p class="hint">${esc(p)}</p></div>`;$('sync').textContent=''}
 
@@ -444,6 +444,7 @@ function render(){
   S.readOnly=!member;
   $('tabs').hidden=false;document.querySelector('.tabs [data-act="add"]').hidden=S.readOnly;
   for(const b of document.querySelectorAll('.tabs button'))b.setAttribute('aria-current',b.dataset.id===S.tab?'page':'false');
+  if(S.loaded.has('config')&&!S.readOnly)setTimeout(runRecurring,0);
   const D=derive();
   if(S.tab==='records'&&S.recMode==='list'&&$('q')){$('recBody').innerHTML=recordsBody(D);syncFilters();}
   else view.innerHTML=(S.readOnly?`<div class="notice" style="margin-bottom:12px">這本帳已有兩位成員，你目前只能檢視。</div>`:'')+({home:homeView,records:recTab,settle:settleView,settings:settingsView}[S.tab])(D);
@@ -606,6 +607,7 @@ function settingsView(){
     ${['H','W'].map(x=>`<div class="kv"><span class="k">${ROLE[x]}</span><span class="v">${S.members[x]?(S.members[x]===S.uid?'已加入（你）':'已加入'):'<span class="chip open">尚未加入</span>'}</span></div>`).join('')}
     ${!S.members.H||!S.members.W?'<p class="hint" style="margin:8px 0 0">邀請另一半：把這個網址傳給對方，請對方用已加入名單的 Google 帳號登入，再選擇身分即可。</p>':''}</section>
   ${themeCard()}
+  ${recCard()}
   <section class="card"><h3>出資比例</h3><div class="owe-main"><span>老公 <span class="num">${r.H}%</span>　老婆 <span class="num">${r.W}%</span></span></div>
     <p class="hint" style="margin:4px 0 10px">補入公費時依此比例分攤。調整後只影響之後新增的補入，以前的紀錄不變。</p>
     ${S.readOnly?'':'<button class="btn" data-act="ratioSheet">調整比例</button>'}
@@ -636,6 +638,7 @@ function renderSheet(D){
   else if(s.kind==='ratio')el.innerHTML=ratioSheet();
   else if(s.kind==='keeper')el.innerHTML=keeperSheet();
   else if(s.kind==='cat')el.innerHTML=catSheet(s.id);
+  else if(s.kind==='rec')el.innerHTML=recSheet(s.id);
 }
 
 /* ---- 記一筆 / 更正 ---- */
@@ -840,6 +843,78 @@ async function setConfirm(pid,status){
 }
 
 /* ---- 設定面板 ---- */
+/* ============ 每月固定入帳 ============ */
+// 規則存在 config/rec-xxx；每月到了指定日期，任何一方打開帳本就自動記一筆。
+// 每月那筆的 ID 固定（auto-規則-年月），用交易「沒有才新增」，所以兩支手機同時開也不會重複記。
+const REC_KINDS={held:'補助津貼在{ot}這（要交給{kp}）',ext:'補助津貼已在{kp}這',kp:'補公費（{kp}匯入，依比例分攤）',fund:'公費固定支出'};
+const recLabel=k=>REC_KINDS[k].replace(/\{kp\}/g,ROLE[keeper()]).replace(/\{ot\}/g,ROLE[other(keeper())]);
+const ymOf=d=>d.slice(0,7);
+function ymAdd(ym,n){let[y,m]=ym.split('-').map(Number);m+=n;while(m>12){m-=12;y++}while(m<1){m+=12;y--}return `${y}-${String(m).padStart(2,'0')}`}
+function dueDateOf(ym,day){const[y,m]=ym.split('-').map(Number);const last=new Date(Date.UTC(y,m,0)).getUTCDate();return `${ym}-${String(Math.min(day,last)).padStart(2,'0')}`}
+function nextDue(r){const t=todayTPE();let ym=r.startYM;if(ym<ymOf(t))ym=ymOf(t);let d=dueDateOf(ym,r.day);if(d<=t&&S.entries.some(e=>e.id===`auto-${r.id}-${ym.replace('-','')}`))d=dueDateOf(ymAdd(ym,1),r.day);return d}
+function recEntry(r,ym){
+  const amt=r.amount,date=dueDateOf(ym,r.day),k=keeper();let type,payer=null,ratio=null,cat=null;
+  if(r.src==='held'){type='income';payer=other(k)}else if(r.src==='ext'){type='income'}
+  else if(r.src==='kp'){type='contribution';payer=k;ratio=currentRatio()}else{type='fund_expense';payer=k;cat=r.cat||'其他'}
+  return{type,amount:amt,payer,category:cat,date,note:(r.note||'')+'（每月自動）',ratio,effect:effectOf(type,amt,payer,ratio||DEFAULT_RATIO),createdAt:Date.now(),createdBy:S.role,uid:S.uid,source:'recurring',ruleId:r.id};
+}
+const REC_DONE=new Set();let recRunning=false;
+async function runRecurring(){
+  if(recRunning||!S.role||!S.recurring||!S.recurring.length)return;recRunning=true;let made=0;
+  try{const t=todayTPE();
+    for(const r of S.recurring){if(!r.active)continue;
+      for(let ym=r.startYM;ym<=ymOf(t);ym=ymAdd(ym,1)){
+        if(dueDateOf(ym,r.day)>t)break;const id=`auto-${r.id}-${ym.replace('-','')}`;
+        if(REC_DONE.has(id)||S.entries.some(e=>e.id===id)){REC_DONE.add(id);continue}
+        const ref=S.db.doc('entries/'+id);
+        try{await withTimeout(S.db.runTransaction(async tx=>{const g=await tx.get(ref);if(!g.exists){tx.set(ref,recEntry(r,ym));made++}}),15000);REC_DONE.add(id)}catch(e){break}
+      }}
+    if(made)toast(`已自動記入 ${made} 筆每月固定項目`);
+  }finally{recRunning=false}
+}
+function recCard(){
+  const list=S.recurring||[];
+  return `<section class="card"><h3>每月固定入帳</h3>
+  ${list.length?`<div class="list">${list.map(r=>`<div class="row" style="cursor:default"><div class="main"><div class="t" style="${r.active?'':'opacity:.5'}">${esc(r.note||recLabel(r.src))}　<span class="num">${money(r.amount)}</span></div>
+    <div class="s"><span>${esc(recLabel(r.src))}</span><span>· 每月 ${r.day} 號</span>${r.active?`<span>· 下次 ${fmtDate(nextDue(r))}</span>`:'<span class="chip rev">已停用</span>'}</div></div>
+    ${S.readOnly?'':`<div class="btns"><button class="btn" data-act="recSheet" data-id="${r.id}">編輯</button><button class="btn" data-act="recToggle" data-id="${r.id}">${r.active?'停用':'啟用'}</button></div>`}</div>`).join('')}</div>`:'<p class="hint" style="margin:0 0 8px">像每月薪水裡的育兒津貼，設定一次，之後每個月自動記帳。</p>'}
+  ${S.readOnly?'':'<button class="btn" style="margin-top:10px" data-act="recSheet">＋ 新增固定項目</button>'}
+  <p class="hint" style="margin:8px 0 0">到了設定的日期，你們任一人打開帳本就會自動記一筆。改金額只影響之後的月份；某個月沒入帳，到紀錄裡把那筆作廢即可。</p></section>`;
+}
+function recSheet(id){
+  const r=id?(S.recurring||[]).find(x=>x.id===id):null;const t=todayTPE();
+  if(!S.sheet.f)S.sheet.f=r?{src:r.src,amount:String(r.amount),day:String(r.day),note:r.note||'',cat:r.cat||null,startYM:r.startYM}:{src:'held',amount:'',day:'5',note:'育兒津貼',cat:null,startYM:ymAdd(ymOf(t),1)};
+  const f=S.sheet.f;
+  const opt=k=>`<button type="button" class="opt" data-act="recSrc" data-id="${k}" aria-pressed="${f.src===k}"><span class="rd"></span><div><b>${esc(recLabel(k))}</b></div></button>`;
+  const cats=catList().filter(c=>!c.archived);
+  return head(r?'編輯固定項目':'新增固定項目')+`
+  <div class="q">這筆是什麼？</div><div class="opts">${['held','ext','kp','fund'].map(opt).join('')}</div>
+  <div class="field"><label for="r-amt">每月金額</label><div class="amtbox"><span>NT$</span><input id="r-amt" inputmode="numeric" value="${esc(f.amount)}" placeholder="輸入金額"></div></div>
+  ${f.src==='fund'?`<div class="field"><span class="fl">分類</span><div class="cattiles">${cats.map(c=>`<button type="button" data-act="recCat" data-id="${esc(c.name)}" aria-pressed="${f.cat===c.name}"><span class="em">${c.icon}</span><span>${esc(c.name)}</span></button>`).join('')}</div></div>`:''}
+  <div class="field"><label for="r-day">每月幾號入帳</label><input class="inp" id="r-day" inputmode="numeric" value="${esc(f.day)}"><span class="hint">填 31 的話，小月會記在月底那天。</span></div>
+  <div class="field"><label for="r-start">從哪個月開始</label><input class="inp" type="month" id="r-start" value="${esc(f.startYM)}"><span class="hint">選已經過去的月份，會把那幾個月一起補記。</span></div>
+  <div class="field"><label for="r-note">名稱</label><input class="inp" id="r-note" maxlength="40" value="${esc(f.note)}" placeholder="例如：育兒津貼"></div>
+  <button class="btn primary block" style="margin-top:14px" data-act="doRec" data-id="${id||''}">儲存</button>`;
+}
+function readRec(){const f=S.sheet&&S.sheet.f;if(!f)return;const g=i=>$(i);if(g('r-amt'))f.amount=g('r-amt').value;if(g('r-day'))f.day=g('r-day').value;if(g('r-start'))f.startYM=g('r-start').value;if(g('r-note'))f.note=g('r-note').value}
+async function doRec(id){
+  readRec();const f=S.sheet.f;const amt=parseAmt(f.amount),day=Number(f.day);
+  if(!amt){toast('請輸入正確的金額');return}
+  if(!Number.isInteger(day)||day<1||day>31){toast('入帳日請填 1 到 31');return}
+  if(!/^\d{4}-\d{2}$/.test(f.startYM)){toast('請選擇開始月份');return}
+  if(f.src==='fund'&&!f.cat){toast('請選擇分類');return}
+  if(S.busy)return;S.busy=true;
+  const old=id?(S.recurring||[]).find(x=>x.id===id):null;
+  const rid=id||newId('rec');
+  try{await put('config/'+rid,{kind:'recurring',src:f.src,amount:amt,day,note:f.note.trim(),cat:f.src==='fund'?f.cat:null,startYM:f.startYM,active:old?old.active:true,createdAt:old?old.createdAt:Date.now(),by:S.role});
+    closeSheet();toast('已儲存，下次入帳日會自動記帳')}catch(e){toast(errMsg(e))}finally{S.busy=false;render()}
+}
+async function recToggle(id){
+  const r=(S.recurring||[]).find(x=>x.id===id);if(!r||S.busy)return;S.busy=true;
+  const {id:_,...d}=r;const on=!r.active;
+  // 重新啟用時從本月開始，不補記停用期間
+  try{await put('config/'+id,Object.assign(d,{active:on},on?{startYM:ymOf(todayTPE())}:{}));toast(on?'已啟用':'已停用，之後不會再自動記帳')}catch(e){toast(errMsg(e))}finally{S.busy=false;render()}
+}
 function ratioSheet(){const r=currentRatio();return head('調整出資比例')+`<p class="hint" style="margin-top:0">只套用於之後新增的「補入公費」，已記錄的分攤不會改變。</p>
   <div class="field"><label for="r-h">老公出資比例（%）</label><input class="inp" id="r-h" inputmode="numeric" value="${r.H}"></div>
   <div class="field"><span class="fl">老婆出資比例</span><div class="inp num" id="r-w" style="background:none">${r.W}%</div></div>
@@ -913,6 +988,11 @@ const ACT={
   keeperSheet:()=>openSheet({kind:'keeper'}),
   doKeeper:async id=>{if(S.busy)return;S.busy=true;try{await put('config/book',{keeper:id,updatedAt:Date.now(),by:S.role});closeSheet();toast('保管人已改為'+ROLE[id])}catch(e){toast(errMsg(e))}finally{S.busy=false;render()}},
   catSheet:id=>openSheet({kind:'cat',id}),
+  recSheet:id=>openSheet({kind:'rec',id}),
+  recSrc:k=>{readRec();S.sheet.f.src=k;renderSheet()},
+  recCat:c=>{readRec();S.sheet.f.cat=c;renderSheet()},
+  doRec:id=>doRec(id),
+  recToggle:id=>recToggle(id),
   pickIcon:e=>{S.sheet.nameDraft=$('c-name').value;S.sheet.icon=e;renderSheet()},
   doCat:async id=>{const name=$('c-name').value.trim();if(!name){toast('請輸入名稱');return}const list=catList();if(list.some(c=>c.name===name&&c.id!==id)){toast('已有同名分類');return}if(S.busy)return;S.busy=true;
     const c=id?list.find(x=>x.id===id):null;
@@ -938,7 +1018,7 @@ document.addEventListener('keydown',ev=>{if(ev.key==='Escape'&&S.sheet)closeShee
 window.addEventListener('error',e=>toast('發生錯誤：'+(e.message||'未知')));
 window.addEventListener('unhandledrejection',e=>{const r=e.reason;toast('發生錯誤：'+((r&&(r.code||r.message))||'未知'))});
 /* ============ 自動更新：發現新版就換成新網址載入，避開手機暫存 ============ */
-const APP_VERSION='202612311615';
+const APP_VERSION='202612311618';
 async function checkUpdate(){try{const r=await fetch('version.json?t='+Date.now(),{cache:'no-store'});if(!r.ok)return;const j=await r.json();
   if(j.v&&j.v!==APP_VERSION&&!S.sheet){location.replace(location.pathname+'?v='+j.v)}}catch(e){}}
 document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')checkUpdate()});
