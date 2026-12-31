@@ -249,7 +249,7 @@ const TYPES={
   fund_expense:{label:'公費支出',scope:'fund',hint:'用公費付家庭開銷',cat:true,payer:false},
   advance_family:{label:'代墊家庭支出',scope:'fund',hint:'自己先付，之後由公費報銷',cat:true,payer:true},
   contribution:{label:'補入公費',scope:'fund',hint:'依出資比例，對方分攤其份額',cat:false,payer:true},
-  income:{label:'外部收入',scope:'fund',hint:'補助、津貼等，只增加公費',cat:false,payer:false},
+  income:{label:'補助津貼',scope:'fund',hint:'補助、津貼等，只增加公費',cat:false,payer:false},
   private:{label:'私人代墊',scope:'private',hint:'幫對方買私人物品，公費不變',cat:false,payer:true},
 };
 const DEFAULT_CATS=['餐飲','日用品','育兒','居家','交通','醫療保健','水電瓦斯','保險','娛樂','其他'];
@@ -322,15 +322,15 @@ function effectOf(type,amt,payer,ratio){
   if(type==='fund_expense')e.fund=-amt;
   else if(type==='advance_family'){e.fund=-amt;if(payer==='H')e.rH=amt;else e.rW=amt}
   else if(type==='contribution'){e.fund=amt;const hS=Math.round(amt*ratio.H/100),wS=amt-hS;e.debt=payer==='W'?hS:-wS}
-  else if(type==='income')e.fund=amt;
+  else if(type==='income'){e.fund=amt;if(payer)e.debt=payer==='H'?amt:-amt} // 有 payer＝錢還在那個人手上，他欠保管人
   else if(type==='private')e.debt=payer==='W'?amt:-amt;
   return e;
 }
 const negate=e=>({fund:-e.fund,debt:-e.debt,rH:-e.rH,rW:-e.rW});
 const bucket=e=>e.type==='reversal'?e.origType:e.type;
-function partsOf(list){const p={contrib:0,priv:0,rH:0,rW:0,fund:0,count:list.length};
-  for(const e of list){const f=e.effect||{};const b=bucket(e);if(b==='contribution')p.contrib+=f.debt||0;else p.priv+=f.debt||0;p.rH+=f.rH||0;p.rW+=f.rW||0;p.fund+=f.fund||0}return p}
-function netOf(p,keeper){return p.contrib+p.priv-(keeper==='W'?p.rH:0)+(keeper==='H'?p.rW:0)} // >0：老公→老婆
+function partsOf(list){const p={contrib:0,priv:0,held:0,rH:0,rW:0,fund:0,count:list.length};
+  for(const e of list){const f=e.effect||{};const b=bucket(e);if(b==='contribution')p.contrib+=f.debt||0;else if(b==='income')p.held+=f.debt||0;else p.priv+=f.debt||0;p.rH+=f.rH||0;p.rW+=f.rW||0;p.fund+=f.fund||0}return p}
+function netOf(p,keeper){return p.contrib+p.priv+(p.held||0)-(keeper==='W'?p.rH:0)+(keeper==='H'?p.rW:0)} // >0：老公→老婆
 function netObj(x){return x>0?{from:'H',to:'W',amount:x}:x<0?{from:'W',to:'H',amount:-x}:{from:null,to:null,amount:0}}
 function netText(n){return n.amount?`${ROLE[n.from]} → ${ROLE[n.to]}`:'兩不相欠'}
 function currentRatio(){const r=[...S.ratios].sort((a,b)=>b.createdAt-a.createdAt)[0];return r?{H:r.H,W:r.W}:{...DEFAULT_RATIO}}
@@ -457,7 +457,7 @@ function rowHTML(e,D){
   let amt,cls='';
   if(f.fund){amt=sgn(f.fund);cls=f.fund>0?'pos':''}else{amt=(rev?'−':'')+fmt(e.amount)}
   const title=(e.category?catIcon(e.category)+' ':'')+(rev?'更正沖銷：'+(e.category||T.label):(e.category||T.label));
-  const who=b==='fund_expense'?'公費付':b==='income'?'外部收入':ROLE[e.payer]+(b==='private'?'代墊':b==='contribution'?'補入':'先付');
+  const who=b==='fund_expense'?'公費付':b==='income'?(e.payer?ROLE[e.payer]+'代收':'外部收入'):ROLE[e.payer]+(b==='private'?'代墊':b==='contribution'?'補入':'先付');
   return `<button class="row ${voided?'voided':''}" data-act="entry" data-id="${esc(e.id)}"><div class="main"><div class="t">${esc(title)}${e.note&&!rev?`<span class="hint">　${esc(e.note)}</span>`:''}</div>
     <div class="s"><span class="tag ${T.scope}">${T.scope==='fund'?'公費':'私人'}</span><span>${esc(T.label)}</span><span>· ${esc(who)}</span>${voided?'<span class="chip rev">已更正</span>':''}</div></div>
     <div class="amt"><div class="num ${cls}">${amt}</div><span class="chip ${st.c}">${st.t}</span></div></button>`;
@@ -539,6 +539,7 @@ function recordsBody(D){
 function partsHTML(p,k){
   const rows=[];
   if(p.contrib)rows.push([p.contrib>0?'補入公費分攤（老公欠老婆）':'補入公費分攤（老婆欠老公）',fmt(p.contrib)]);
+  if(p.held)rows.push([p.held>0?'代收補助津貼（老公欠老婆）':'代收補助津貼（老婆欠老公）',fmt(p.held)]);
   if(p.priv)rows.push([p.priv>0?'私人代墊（老公欠老婆）':'私人代墊（老婆欠老公）',fmt(p.priv)]);
   if(p.rH)rows.push([k==='H'?'公費報銷老公（自公費取回，不需轉帳）':'公費報銷老公（由老婆轉出）',fmt(p.rH)]);
   if(p.rW)rows.push([k==='W'?'公費報銷老婆（自公費取回，不需轉帳）':'公費報銷老婆（由老公轉出）',fmt(p.rW)]);
@@ -646,16 +647,18 @@ const MODE_ICON={
 function formType(f){
   if(f.mode==='spend')return f.src==='fund'?{type:'fund_expense',payer:keeper()}:{type:'advance_family',payer:f.src};
   if(f.mode==='gift')return{type:'private',payer:f.src};
-  return f.src==='ext'?{type:'income',payer:null}:{type:'contribution',payer:f.src};
+  if(f.src==='ext')return{type:'income',payer:null};
+  if(f.src==='held')return{type:'income',payer:other(keeper())};
+  return{type:'contribution',payer:f.src};
 }
 function typeToForm(type,payer){
   if(type==='fund_expense')return{mode:'spend',src:'fund'};
   if(type==='advance_family')return{mode:'spend',src:payer};
   if(type==='private')return{mode:'gift',src:payer};
-  if(type==='income')return{mode:'in',src:'ext'};
+  if(type==='income')return{mode:'in',src:payer?'held':'ext'};
   return{mode:'in',src:payer};
 }
-function defaultSrc(mode){const me=S.role||'H';if(mode==='spend')return me===keeper()?'fund':me;if(mode==='gift')return me;return keeper()}
+function defaultSrc(mode){const me=S.role||'H';if(mode==='spend')return me===keeper()?'fund':me;if(mode==='gift')return me;return me===keeper()?keeper():'held'}
 function startAdd(prefill){
   S.form=Object.assign({id:newId('e'),mode:'spend',src:defaultSrc('spend'),amt:'',cat:null,date:todayTPE(),note:'',replaces:null,reason:''},prefill||{});
   openSheet({kind:'add'});
@@ -668,7 +671,7 @@ function addSheet(){
   let q='',opts='';
   if(f.mode==='spend'){q='錢是誰付的？';opts=opt('fund','用公費付',`${ROLE[k]}保管的家用錢包`)+['H','W'].map(r=>opt(r,`${ROLE[r]}${me(r)}自己先付`,r===k?'之後從公費拿回來':'之後由公費還給'+ROLE[r])).join('')}
   else if(f.mode==='gift'){q='誰幫誰買？';opts=opt('H',`老公${me('H')}幫老婆買`,'老婆要還老公')+opt('W',`老婆${me('W')}幫老公買`,'老公要還老婆')}
-  else{q='錢從哪裡來？';const r=currentRatio(),kp=k,ot=other(k);opts=opt(kp,`補公費（${ROLE[kp]}匯入）`,`例：補 10,000 → 公費 +10,000，${ROLE[ot]}的 ${r[ot]}%（8,000）記為${ROLE[ot]}欠${ROLE[kp]}`)+opt('ext','補助、津貼、其他收入','只增加公費，不算夫妻帳')}
+  else{q='錢從哪裡來？';const r=currentRatio(),kp=k,ot=other(k),ex=Math.round(10000*r[ot]/100).toLocaleString('zh-TW');opts=opt(kp,`補公費（${ROLE[kp]}匯入，依比例分攤）`,`補 10,000 → 公費 +10,000，${ROLE[ot]}欠${ROLE[kp]} ${ex}`)+opt('held',`補助津貼在${ROLE[ot]}這（要交給${ROLE[kp]}）`,`公費 +金額，${ROLE[ot]}欠${ROLE[kp]}，結算時一起轉。之後轉給${ROLE[kp]}時到「結算」登記，不要再記一次`)+opt('ext',`補助津貼已在${ROLE[kp]}這`,`公費 +金額，不算夫妻帳`)}
   const cats=catList().filter(c=>!c.archived||c.name===f.cat);
   const orig=f.replaces&&S.entries.find(e=>e.id===f.replaces);
   return head(f.replaces?'更正紀錄':'記一筆')+`
@@ -694,7 +697,7 @@ function previewHTML(){
   if(type==='fund_expense')s=`公費減少 ${A}。`;
   else if(type==='advance_family')s=payer===keeper()?`公費減少 ${A}，${ROLE[payer]}可從公費拿回 ${A}。`:`公費減少 ${A}，之後公費要還${ROLE[payer]} ${A}。`;
   else if(type==='private')s=`公費不變，${ROLE[other(payer)]}欠${ROLE[payer]} ${A}。`;
-  else if(type==='income')s=`公費增加 ${A}，不影響夫妻帳。`;
+  else if(type==='income')s=payer?`公費增加 ${A}，錢還在${ROLE[payer]}手上，所以${ROLE[payer]}欠${ROLE[other(payer)]} ${A}，結算時一起轉。`:`公費增加 ${A}，不影響夫妻帳。`;
   else s=`公費增加 ${A}，${ROLE[other(payer)]}要分攤 ${money(Math.abs(e.debt))} 給${ROLE[payer]}（${ROLE[other(payer)]} ${r[other(payer)]}%）。`;
   return `<div style="display:block;font-weight:500">${s}</div>`;
 }
@@ -935,7 +938,7 @@ document.addEventListener('keydown',ev=>{if(ev.key==='Escape'&&S.sheet)closeShee
 window.addEventListener('error',e=>toast('發生錯誤：'+(e.message||'未知')));
 window.addEventListener('unhandledrejection',e=>{const r=e.reason;toast('發生錯誤：'+((r&&(r.code||r.message))||'未知'))});
 /* ============ 自動更新：發現新版就換成新網址載入，避開手機暫存 ============ */
-const APP_VERSION='202612311528';
+const APP_VERSION='202612311615';
 async function checkUpdate(){try{const r=await fetch('version.json?t='+Date.now(),{cache:'no-store'});if(!r.ok)return;const j=await r.json();
   if(j.v&&j.v!==APP_VERSION&&!S.sheet){location.replace(location.pathname+'?v='+j.v)}}catch(e){}}
 document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')checkUpdate()});
