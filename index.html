@@ -856,7 +856,7 @@ function recEntry(r,ym){
   const amt=r.amount,date=dueDateOf(ym,r.day),k=keeper();let type,payer=null,ratio=null,cat=null;
   if(r.src==='held'){type='income';payer=other(k)}else if(r.src==='ext'){type='income'}
   else if(r.src==='kp'){type='contribution';payer=k;ratio=currentRatio()}else{type='fund_expense';payer=k;cat=r.cat||'其他'}
-  return{type,amount:amt,payer,category:cat,date,note:(r.note||'')+'（每月自動）',ratio,effect:effectOf(type,amt,payer,ratio||DEFAULT_RATIO),createdAt:Date.now(),createdBy:S.role,uid:S.uid,source:'recurring',ruleId:r.id};
+  return{type,amount:amt,payer,category:cat,date,note:`${r.note||'固定項目'} ${Number(ym.slice(0,4))}年${Number(ym.slice(5))}月（每月自動）`,ratio,effect:effectOf(type,amt,payer,ratio||DEFAULT_RATIO),createdAt:Date.now(),createdBy:S.role,uid:S.uid,source:'recurring',ruleId:r.id};
 }
 const REC_DONE=new Set();let recRunning=false;
 async function runRecurring(){
@@ -1018,7 +1018,7 @@ document.addEventListener('keydown',ev=>{if(ev.key==='Escape'&&S.sheet)closeShee
 window.addEventListener('error',e=>toast('發生錯誤：'+(e.message||'未知')));
 window.addEventListener('unhandledrejection',e=>{const r=e.reason;toast('發生錯誤：'+((r&&(r.code||r.message))||'未知'))});
 /* ============ 自動更新：發現新版就換成新網址載入，避開手機暫存 ============ */
-const APP_VERSION='202612311618';
+const APP_VERSION='202612311626';
 async function checkUpdate(){try{const r=await fetch('version.json?t='+Date.now(),{cache:'no-store'});if(!r.ok)return;const j=await r.json();
   if(j.v&&j.v!==APP_VERSION&&!S.sheet){location.replace(location.pathname+'?v='+j.v)}}catch(e){}}
 document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')checkUpdate()});
